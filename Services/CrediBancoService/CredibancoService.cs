@@ -1,0 +1,278 @@
+using GestionDatafono.Helpers;
+using GestionDatafono.Models;
+using System;
+using System.IO;
+using System.Web.Script.Serialization;
+using TEFII_NET.trx;
+
+namespace GestionDatafono.Services.CrediBancoService
+{
+    public class CredibancoService : IDatafonoService
+    {
+        private const string CODIGO_APROBADO = "00";
+        private const string CODIGO_SIN_RESPUESTA = "03";
+        private const string MENSAJE_RECUPERACION_FALLIDA = "Transacción sin respuesta y no fue posible recuperar el estado. Verifique el datáfono manualmente.";
+
+        private readonly TEFTransactionManager _tm;
+        private readonly JavaScriptSerializer _serializer;
+
+        public CredibancoService(TEFTransactionManager tm)
+        {
+            _tm = tm;
+            _serializer = new JavaScriptSerializer();
+        }
+
+        public string ProcesarTransaccion(string jsonInput)
+        {
+            try
+            {
+                var request = ExceptionsValidate.DeserializeAndValidateRequest(_serializer, jsonInput);
+                var rawResponse = ExecuteTransaction(request);
+                var finalResponse = BuildFinalResponse(rawResponse);
+
+                return Serialize(finalResponse);
+            }
+            catch (Exception ex)
+            {
+                return SerializeError(ex);
+            }
+        }
+
+        #region === Lógica Principal de Negocio ===
+
+        private string ExecuteTransaction(PagoRequest request)
+        {
+            try
+            {
+                var originalOut = Console.Out;
+                var originalErr = Console.Error;
+
+                try
+                {
+                    using (var swallow = new StringWriter())
+                    {
+                        Console.SetOut(swallow);
+                        Console.SetError(swallow);
+
+                        object trama = BuildRequestPayload(request);
+                        object response = _tm.getTEFAuthorization(ref trama);
+
+                        if (response is string result) return result;
+                        return CODIGO_SIN_RESPUESTA;
+                    }
+                }
+                finally
+                {
+                    Console.SetOut(originalOut);
+                    Console.SetError(originalErr);
+                }
+            }
+            catch (FileNotFoundException)
+            {
+                return CODIGO_SIN_RESPUESTA;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return CODIGO_SIN_RESPUESTA;
+            }
+            catch
+            {
+                return CODIGO_SIN_RESPUESTA;
+            }
+        }
+
+        private PagoResponse BuildFinalResponse(string rawResponse)
+        {
+            var parsed = ParseResponse(rawResponse);
+
+            if (parsed.Codigo == CODIGO_SIN_RESPUESTA || string.IsNullOrEmpty(parsed.Codigo))
+            {
+                System.Threading.Thread.Sleep(3000);
+
+                var recoveredRaw = TryRecoverLastTransaction();
+
+                if (!string.IsNullOrEmpty(recoveredRaw))
+                {
+                    var recoveredParsed = ParseResponse(recoveredRaw);
+                    if (!string.IsNullOrEmpty(recoveredParsed.Codigo))
+                    {
+                        return recoveredParsed.Response;
+                    }
+                }
+
+                parsed.Response.Status = false;
+                parsed.Response.MessageStatus = MENSAJE_RECUPERACION_FALLIDA;
+                return parsed.Response;
+            }
+
+            return parsed.Response;
+        }
+
+        #endregion
+
+        #region === Parsing y Mapeo de Datos ===
+
+        private (string Codigo, PagoResponse Response) ParseResponse(string raw)
+        {
+            var campos = SplitFields(raw);
+            var response = new PagoResponse();
+
+            if (campos.Length == 0) return ("", response);
+
+            var codigo = GetField(campos, 0);
+            response.Status = (codigo == CODIGO_APROBADO);
+            response.MessageStatus = GetStatusMessage(codigo);
+
+            if (campos.Length < 10) return (codigo, response);
+
+            // Mapeo con limpieza de ceros a la izquierda para el JSON de salida
+            response.CodigoAutorizacion = GetField(campos, 1);
+            response.Total = FormatOutputNumber(GetField(campos, 2)); // <--- CAMBIO AQUÍ
+            response.Iva = FormatOutputNumber(GetField(campos, 3));   // <--- CAMBIO AQUÍ
+            response.CajaId = GetField(campos, 4);
+            response.ConsecutivoRecibo = GetField(campos, 5).PadLeft(6, '0');
+            response.CodigoRrn = GetField(campos, 6);
+            response.TerminalId = GetField(campos, 7);
+
+            // Dejar la fecha tal como la envía el datáfono (sin re-formatear aquí).
+            response.Fecha = GetField(campos, 8);
+            response.Hora = GetField(campos, 9);
+
+            if (campos.Length >= 15)
+            {
+                response.Franquicia = TranslateBrand(GetField(campos, 11));
+                response.TipoCuenta = TranslateAccountType(GetField(campos, 12));
+                response.Cuotas = GetField(campos, 13);
+                response.NumeroTarjeta = GetField(campos, 14);
+            }
+
+            return (codigo, response);
+        }
+
+        #endregion
+
+        #region === Helpers Técnicos ===
+
+        // Nuevo Helper para quitar ceros a la izquierda en la respuesta JSON
+        private string FormatOutputNumber(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "0";
+
+            // 1. Quitamos cualquier cosa que no sea número
+            var clean = System.Text.RegularExpressions.Regex.Replace(value, @"[^\d]", "");
+
+            // 2. Convertimos a long y luego a string para eliminar ceros iniciales
+            if (long.TryParse(clean, out long numericValue))
+            {
+                return numericValue.ToString();
+            }
+            return "0";
+        }
+
+        private object BuildRequestPayload(PagoRequest request)
+        {
+            string[] campos = {
+                request.op,
+                CleanNumber(request.total),
+                CleanNumber(request.iva),
+                request.caja,
+                request.trx,
+                CleanNumber(request.propina),
+                CleanNumber(request.iac),
+                request.cajero,
+                request.filler
+            };
+
+            var baseTrama = string.Join(",", campos) + ",,,";
+            return baseTrama + PagoRequest.CalcularLRC(baseTrama);
+        }
+
+        private string CleanNumber(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "0";
+            var clean = System.Text.RegularExpressions.Regex.Replace(value, @"[^\d]", "");
+            return string.IsNullOrEmpty(clean) ? "0" : clean;
+        }
+
+        private string[] SplitFields(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return new string[0];
+            return raw.Replace("\x02", "").Replace("\x03", "").Split(',');
+        }
+
+        private string GetField(string[] fields, int index)
+            => (index >= fields.Length) ? "" : fields[index].Trim();
+
+        private string TranslateBrand(string code)
+        {
+            switch (code?.Trim().ToUpper())
+            {
+                case "VI": return "VISA";
+                case "MC": return "MASTERCARD";
+                case "AM": return "AMEX";
+                case "DC": return "DINERS";
+                case "QR": return "PAGO QR";
+                default: return string.IsNullOrEmpty(code) ? "OTRA" : code.Trim();
+            }
+        }
+
+        private string TranslateAccountType(string code)
+        {
+            string clean = code?.Trim().ToUpper();
+            if (clean == "CR") return "CREDITO";
+            if (clean == "DB" || clean == "AH" || clean == "CC") return "DEBITO";
+            if (clean == "DP") return "DEPOSITO ELECTRONICO";
+            return "OTRO";
+        }
+
+        private string GetStatusMessage(string codigo)
+        {
+            if (int.TryParse(codigo, out var num) && Enum.IsDefined(typeof(StatusTransaccion), num))
+                return ((StatusTransaccion)num).GetDescription();
+            return string.IsNullOrEmpty(codigo) ? "Error de comunicación" : $"Error ({codigo})";
+        }
+
+        private string TryRecoverLastTransaction()
+        {
+            try
+            {
+                var result = _tm.checkLastTransaction();
+                return result is string s ? s : string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private string Serialize(PagoResponse r) => _serializer.Serialize(r);
+        private string SerializeError(Exception ex)
+        {
+            var raw = (ex?.Message ?? "Error desconocido").Replace("\"", "'");
+
+            // Validaciones y errores esperados de entrada
+            if (ex is ArgumentException)
+            {
+                // Si ya viene con "Error de validación:" lo respetamos.
+                var msg = raw.StartsWith("Error de validación:", StringComparison.OrdinalIgnoreCase)
+                    ? raw
+                    : "Error de validación: " + raw;
+
+                return Serialize(new PagoResponse
+                {
+                    Status = false,
+                    MessageStatus = msg
+                });
+            }
+
+            // Cualquier otro caso: error inesperado
+            return Serialize(new PagoResponse
+            {
+                Status = false,
+                MessageStatus = "Error crítico API: " + raw
+            });
+        }
+
+        #endregion
+    }
+}

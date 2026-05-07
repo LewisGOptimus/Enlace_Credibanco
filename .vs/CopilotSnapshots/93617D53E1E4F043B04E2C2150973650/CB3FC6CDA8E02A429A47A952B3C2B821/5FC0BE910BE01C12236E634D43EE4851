@@ -1,0 +1,42 @@
+﻿using System;
+using System.Text;
+using TEFII_NET.trx;
+
+class Program
+{
+    static void Main()
+    {
+        var tm = new TEFTransactionManager();
+
+        string trama = "01,000000010000,000000001900,0,CAJA01,TRX000001,000000000000,000000000000,CAJERO01";
+
+        string lrc = CalcularLRC(trama);
+
+        string tramaFinal = $"{trama},{lrc}";
+
+        object request = Encoding.ASCII.GetBytes(tramaFinal);
+
+        tm.getTEFAuthorization(ref request);
+
+        Console.WriteLine(tramaFinal);
+    }
+
+    static string CalcularLRC(string data)
+    {
+        byte STX = 0x02;
+        byte ETX = 0x03;
+
+        byte lrc = 0;
+
+        lrc ^= STX;
+
+        foreach (byte b in Encoding.ASCII.GetBytes(data))
+        {
+            lrc ^= b;
+        }
+
+        lrc ^= ETX;
+
+        return lrc.ToString("X2");
+    }
+}
