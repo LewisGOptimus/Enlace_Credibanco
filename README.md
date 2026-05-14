@@ -10,17 +10,18 @@ Consola **.NET Framework 4.8** con `HttpListener` que traduce **JSON ↔ trama T
 
 ### Índice
 
-1. [Propósito del repositorio](#propósito-del-repositorio)
-2. [Cómo se logra la integración](#cómo-se-logra-la-integración-visión-general)
-3. [Documentación externa TEF](#documentación-externa-tef)
+1. [Propósito del repositorio](#proposito-del-repositorio)
+2. [Cómo se logra la integración](#como-se-logra-la-integracion-vision-general)
+3. [Documentación externa TEF](#documentacion-externa-tef)
 4. [Requisitos del entorno](#requisitos-del-entorno)
-5. [Compilar y generar el ejecutable](#compilar-y-generar-el-ejecutable) · [Ejecutar](#ejecutar)
-6. [API HTTP](#api-http)
-7. [Errores y por qué ocurren](#errores-y-por-qué-ocurren)
-8. [Estructura del proyecto y responsabilidades](#estructura-del-proyecto-y-responsabilidades)
-9. [Guía de modificación (casos comunes)](#guía-de-modificación-casos-comunes)
-10. [Flujo general (resumen)](#flujo-general-resumen)
-11. [Puntos a tener en cuenta](#puntos-a-tener-en-cuenta)
+5. [Compilar y generar el ejecutable](#compilar-y-generar-el-ejecutable)
+6. [Ejecutar](#ejecutar)
+7. [API HTTP](#api-http)
+8. [Errores y por qué ocurren](#errores-y-por-que-ocurren)
+9. [Estructura del proyecto y responsabilidades](#estructura-del-proyecto-y-responsabilidades)
+10. [Guía de modificación (casos comunes)](#guia-de-modificacion-casos-comunes)
+11. [Flujo general (resumen)](#flujo-general-resumen)
+12. [Puntos a tener en cuenta](#puntos-a-tener-en-cuenta)
 
 ## Propósito del repositorio
 
@@ -94,7 +95,7 @@ Además de `System.Web.Extensions` (ensamblado del framework) y la referencia a 
 
 Salida (Release, con `AppendTargetFrameworkToOutputPath` en `false`):
 
-- `bin\Release\GestionDatafono.exe` (y `GestionDatafono.exe.config`, copia de `Data\request.json`, etc.).
+- `bin\Release\GestionDatafono.exe` (y `GestionDatafono.exe.config`, etc.).
 
 > `bin/` y `obj/` están en `.gitignore`: el ejecutable se genera solo en tu máquina al compilar.
 
@@ -111,7 +112,19 @@ Al iniciar imprime en consola las rutas disponibles.
 Con el `.exe` en ejecución, desde **otra** ventana de PowerShell (ajusta la ruta si compilaste en otra carpeta):
 
 ```powershell
-$body = Get-Content -Raw -Path ".\Data\request.json"
+$body = @'
+{
+  "op": "01",
+  "total": "100000",
+  "iva": "19000",
+  "caja": "CAJA01",
+  "trx": "T01",
+  "propina": "5000",
+  "iac": "8000",
+  "cajero": "BRAYAN",
+  "filler": "0"
+}
+'@
 Invoke-RestMethod -Uri "http://localhost:4790/api/credibanco/pagar" -Method Post -ContentType "application/json; charset=utf-8" -Body $body
 ```
 
@@ -143,7 +156,21 @@ La respuesta depende del datáfono y de la DLL; si solo validas el pipeline sin 
 
 #### Request (JSON)
 
-Ejemplo: `Data/request.json`
+Ejemplo de cuerpo válido (mismos valores que en la **Prueba rápida**):
+
+```json
+{
+  "op": "01",
+  "total": "100000",
+  "iva": "19000",
+  "caja": "CAJA01",
+  "trx": "T01",
+  "propina": "5000",
+  "iac": "8000",
+  "cajero": "BRAYAN",
+  "filler": "0"
+}
+```
 
 Campos permitidos (si llega un campo adicional, se rechaza):
 - `op`, `total`, `iva`, `caja`, `trx`, `propina`, `iac`, `cajero`, `filler`
@@ -292,8 +319,6 @@ El enum `StatusTransaccion` define descripciones para algunos códigos que puede
 ├─ Program.cs
 ├─ GestionDatafono.csproj
 ├─ App.config
-├─ Data/
-│  └─ request.json
 ├─ docs/                    (opcional: PDF de especificación TEF del proveedor)
 ├─ Helpers/
 │  ├─ ExceptionsValidate.cs
@@ -668,7 +693,6 @@ Por tanto el enum **no lista “todos los códigos posibles del banco”**, solo
   - `PackageReference` para dependencias administradas (DI y utilidades).
   - `Reference` a `TEFII_NET.dll` (ruta local).
   - `System.Web.Extensions` para `JavaScriptSerializer`.
-  - `Data/request.json` se copia a output (`CopyToOutputDirectory=PreserveNewest`).
 
 ## Guía de modificación (casos comunes)
 
@@ -678,7 +702,7 @@ Supongamos que necesitamos agregar el campo `nuevoCampo`. Lo primero es decidir 
 
 En `Models/PagoRequest.cs` se agrega una propiedad pública con el mismo nombre que se espera en el JSON. Luego, en `Helpers/ExceptionsValidate.cs` se agrega la llave en `AllowedFields` para no rechazar el request, y se escriben las reglas de validación (si es requerido u opcional, formato, ASCII, etc.). Finalmente, si el dato debe viajar al datáfono, en `Services/CrediBancoService/CredibancoService.cs` se incorpora en `BuildRequestPayload(...)` respetando el **orden requerido por TEF** y verificando que el cálculo del LRC siga siendo correcto.
 
-Al final, se recomienda actualizar `Data/request.json` con un ejemplo válido y ejecutar un smoke test HTTP para confirmar que el contrato se mantiene estable.
+Al final, conviene probar con un JSON válido (como el de la sección **Request (JSON)** o el de la prueba rápida en PowerShell) y un smoke test HTTP para confirmar que el contrato se mantiene estable.
 
 > Si el campo es solo “control interno” y no debe ir al datáfono, se valida y se ignora en el payload (pero debe documentarse explícitamente para evitar confusión futura).
 
@@ -692,16 +716,56 @@ Luego reconstruir y actualizar cualquier consumidor del endpoint.
 
 ## Flujo general (resumen)
 
-```mermaid
-flowchart LR
-  Client["Cliente HTTP"] -->|"POST /api/credibanco/pagar"| Program["Program.cs (HttpListener)"]
-  Program -->|"jsonInput"| Service["CredibancoService.ProcesarTransaccion"]
-  Service --> Validate["ExceptionsValidate.DeserializeAndValidateRequest"]
-  Service --> Build["BuildRequestPayload + LRC"]
-  Service --> TEF["TEFTransactionManager.getTEFAuthorization"]
-  Service --> Parse["ParseResponse + mapeo PagoResponse"]
-  Service --> JSON["JavaScriptSerializer.Serialize(PagoResponse)"]
-  JSON --> Program -->|"200 JSON"| Client
+Esta sección describe **qué ocurre de punta a punta** cuando un sistema llama a `POST /api/credibanco/pagar`. El orden importa: primero se valida el JSON; solo si es válido se habla con el datáfono; al final siempre se intenta devolver un JSON al cliente (salvo errores HTTP previos como body vacío o método incorrecto).
+
+### Flujo (paso a paso)
+
+1. **El cliente envía la petición**  
+   Una aplicación (navegador, otro servicio, script) hace `POST` a `http://localhost:4790/api/credibanco/pagar` (o `127.0.0.1`) con cuerpo `application/json`.
+
+2. **`Program.cs` recibe y enruta**  
+   `HttpListener` entrega el contexto HTTP. El código comprueba método, ruta y que el body no esté vacío. Si algo de eso falla, responde con el **status HTTP** correspondiente (`400`, `405`, `404`, etc.) y no entra al servicio de pago.
+
+3. **Se delega en el servicio de negocio**  
+   Si el `POST` a `/pagar` es aceptable, `Program` lee el body como texto y llama a `IDatafonoService.ProcesarTransaccion(json)` —en la práctica, `CredibancoService`.
+
+4. **Validación del JSON (`ExceptionsValidate`)**  
+   Se deserializa a `PagoRequest` y se aplican reglas (campos permitidos, obligatorios, montos, ASCII en caja/cajero, etc.). Si falla, **no** se llama al datáfono: se captura la excepción dentro del servicio y se devuelve un JSON con `Status: false` y mensaje de validación (el HTTP suele ser **200** con cuerpo de error de negocio; ver sección *Errores*).
+
+5. **Construcción de la trama y llamada al TEF**  
+   Con un `PagoRequest` válido, `CredibancoService` arma el string que espera la DLL (CSV + **LRC**), suprime temporalmente la salida de consola del proveedor y ejecuta `getTEFAuthorization`. El resultado es un **string crudo** devuelto por el TEF (o un código especial como `"03"` si no hay respuesta clara).
+
+6. **Respuesta final y recuperación opcional**  
+   Se interpreta el string: si indica “sin respuesta” (`"03"` o vacío), el servicio **espera 3 segundos** e intenta `checkLastTransaction()` para recuperar el estado. Luego se parsean los campos separados por comas y se rellena un `PagoResponse` (códigos, montos formateados, franquicia traducida, etc.).
+
+7. **Serialización y respuesta HTTP**  
+   `PagoResponse` se serializa con `JavaScriptSerializer` a texto JSON. `Program` escribe ese texto en el stream de respuesta. El cliente recibe **HTTP 200** con el JSON (éxito o fallo de negocio según `Status`).
+
+**Cierre del proceso:** `POST /api/credibanco/cerrar` no sigue este flujo de pago; solo ordena detener el listener y terminar la aplicación (ver sección de API).
+
+### Diagrama (vista rápida)
+
+El mismo recorrido en una vista esquemática:
+
+```
+Cliente HTTP          Program.cs              CredibancoService
+    |                 (HttpListener)                  |
+    | POST /pagar          |                          |
+    |--------------------->|                          |
+    |      body JSON       |--ProcesarTransaccion---->|
+    |                      |                          |
+    |                      |     ExceptionsValidate   |
+    |                      |     (si falla: JSON      |
+    |                      |      error, sin TEF)     |
+    |                      |                          |
+    |                      |     BuildRequestPayload  |
+    |                      |     + LRC -> TEF DLL     |
+    |                      |                          |
+    |                      |     ParseResponse        |
+    |                      |     (+ recuperacion)     |
+    |                      |<----- JSON string -------|
+    |<---- HTTP 200 -------|                          |
+    |     + JSON body      |                          |
 ```
 
 ## Puntos a tener en cuenta
