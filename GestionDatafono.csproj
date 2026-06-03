@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <RootNamespace>GestionDatafono</RootNamespace>
     <AssemblyName>GestionDatafono</AssemblyName>
@@ -39,14 +39,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="TEFII_NET">
-      <HintPath>..\..\..\..\..\..\..\TEFII_NET\Bin\TEFII_NET.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-  </ItemGroup>
-
-  <ItemGroup>
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="TEFII_NET">
+      <HintPath>..\..\..\..\..\..\..\TEFFII_NET\Bin\TEFII_NET.dll</HintPath>
+    </Reference>
   </ItemGroup>
 
 </Project>

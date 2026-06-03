@@ -114,14 +114,33 @@ namespace GestionDatafono.Services.CrediBancoService
 
         private (string Codigo, PagoResponse Response) ParseResponse(string raw)
         {
-            var campos = SplitFields(raw);
             var response = new PagoResponse();
+
+            if (string.IsNullOrWhiteSpace(raw)) return ("", response);
+
+            var cleaned = CleanRawResponse(raw);
+
+            // Extraer LRC (último campo) y validar integridad si la sarta viene en formato CSV completo.
+            // Para el cálculo se incluye la coma previa al LRC, igual que en el payload de request.
+            var payload = cleaned;
+            bool? estadoLrc;
+            TryExtractAndValidateLrc(cleaned, response, out payload, out estadoLrc);
+            response.Estado_LRC = estadoLrc;
+
+            var campos = SplitFields(payload);
 
             if (campos.Length == 0) return ("", response);
 
             var codigo = GetField(campos, 0);
             response.Status = (codigo == CODIGO_APROBADO);
             response.MessageStatus = GetStatusMessage(codigo);
+
+            // Si falla integridad, devolvemos Status=false para que el consumidor NO confíe en la respuesta.
+            if (estadoLrc == false)
+            {
+                response.Status = false;
+                response.MessageStatus = "Error de integridad: LRC inválido (la respuesta pudo corromperse en el transporte).";
+            }
 
             if (campos.Length < 10) return (codigo, response);
 
@@ -138,6 +157,12 @@ namespace GestionDatafono.Services.CrediBancoService
             response.Fecha = GetField(campos, 8);
             response.Hora = GetField(campos, 9);
 
+            // Campo 48: código de respuesta del host financiero (00, 05, etc.)
+            if (campos.Length >= 11)
+            {
+                response.Codigo_Respuesta_Host = GetField(campos, 10);
+            }
+
             if (campos.Length >= 15)
             {
                 response.Franquicia = TranslateBrand(GetField(campos, 11));
@@ -146,12 +171,62 @@ namespace GestionDatafono.Services.CrediBancoService
                 response.NumeroTarjeta = GetField(campos, 14);
             }
 
+            // Campos extendidos (si vienen en la configuración del datáfono / DLL)
+            if (campos.Length >= 20)
+            {
+                response.Bin_Tarjeta = GetField(campos, 15);
+                response.Fecha_Vencimiento_Tarjeta = GetField(campos, 16);
+                response.Codigo_Unico_Establecimiento = GetField(campos, 17);
+                response.Direccion_Establecimiento = GetField(campos, 18);
+            }
+
             return (codigo, response);
         }
 
         #endregion
 
         #region === Helpers Técnicos ===
+
+        private string CleanRawResponse(string raw)
+        {
+            // Importante: NO usar Trim() completo porque algunos campos (ej. dirección) pueden contener espacios.
+            return (raw ?? "").Replace("\x02", "").Replace("\x03", "").TrimEnd('\r', '\n');
+        }
+
+        private void TryExtractAndValidateLrc(string cleanedRaw, PagoResponse response, out string payloadWithoutLrc, out bool? estadoLrc)
+        {
+            payloadWithoutLrc = cleanedRaw;
+            estadoLrc = null;
+
+            int lastComma = cleanedRaw.LastIndexOf(',');
+            if (lastComma < 0 || lastComma >= cleanedRaw.Length - 1) return;
+
+            var possibleLrc = cleanedRaw.Substring(lastComma + 1).Trim();
+            if (!IsLikelyHexByte(possibleLrc)) return;
+
+            var dataForLrc = cleanedRaw.Substring(0, lastComma + 1);
+            var lrcCalculated = PagoRequest.CalcularLRC(dataForLrc);
+            var lrcOk = string.Equals(possibleLrc, lrcCalculated, StringComparison.OrdinalIgnoreCase);
+            estadoLrc = lrcOk;
+            response.LRC = possibleLrc.ToUpperInvariant();
+
+            payloadWithoutLrc = cleanedRaw.Substring(0, lastComma);
+
+        }
+
+        private bool IsLikelyHexByte(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            var v = value.Trim();
+            if (v.Length != 2) return false;
+
+            bool IsHexChar(char c)
+                => (c >= '0' && c <= '9')
+                   || (c >= 'a' && c <= 'f')
+                   || (c >= 'A' && c <= 'F');
+
+            return IsHexChar(v[0]) && IsHexChar(v[1]);
+        }
 
         // Nuevo Helper para quitar ceros a la izquierda en la respuesta JSON
         private string FormatOutputNumber(string value)
@@ -197,7 +272,7 @@ namespace GestionDatafono.Services.CrediBancoService
         private string[] SplitFields(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return new string[0];
-            return raw.Replace("\x02", "").Replace("\x03", "").Split(',');
+            return raw.Split(',');
         }
 
         private string GetField(string[] fields, int index)

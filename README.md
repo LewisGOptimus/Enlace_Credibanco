@@ -215,10 +215,17 @@ Siempre se responde JSON con la forma:
   "TerminalId": "....",
   "Fecha": "....",
   "Hora": "....",
+  "Codigo_Respuesta_Host": "....",
   "Franquicia": "....",
   "TipoCuenta": "....",
   "Cuotas": "....",
-  "NumeroTarjeta": "...."
+  "NumeroTarjeta": "....",
+  "Bin_Tarjeta": "....",
+  "Fecha_Vencimiento_Tarjeta": "....",
+  "Codigo_Unico_Establecimiento": "....",
+  "Direccion_Establecimiento": "....",
+  "LRC": "7E",
+  "Estado_LRC": true
 }
 ```
 
@@ -237,15 +244,24 @@ Tabla de campos (response):
 | `TerminalId` | Cond. | `string` | Id del terminal. | Mapeo directo desde respuesta TEF. | `"TERM01"` |
 | `Fecha` | Cond. | `string` | Fecha retornada por el datáfono. | Se deja tal cual la envía TEF (sin reformatear). | `"20260514"` |
 | `Hora` | Cond. | `string` | Hora retornada por el datáfono. | Se deja tal cual la envía TEF (sin reformatear). | `"103015"` |
+| `Codigo_Respuesta_Host` | Cond. | `string` | Código de respuesta del host financiero (Campo 48). | Mapeo directo desde respuesta TEF (posición 10 en `ParseResponse`). | `"00"` |
 | `Franquicia` | Cond. | `string` | Franquicia/tipo de tarjeta. | Se traduce código (ej. `VI`→`VISA`, `MC`→`MASTERCARD`). | `"VISA"` |
 | `TipoCuenta` | Cond. | `string` | Tipo de cuenta. | Traducción (`CR`→`CREDITO`, `DB/AH/CC`→`DEBITO`, `DP`→`DEPOSITO ELECTRONICO`). | `"DEBITO"` |
 | `Cuotas` | Cond. | `string` | Número de cuotas. | Mapeo directo desde respuesta TEF si existen campos extendidos. | `"1"` |
 | `NumeroTarjeta` | Cond. | `string` | Número de tarjeta (generalmente enmascarado). | Mapeo directo desde respuesta TEF si existen campos extendidos. | `"************1234"` |
+| `Bin_Tarjeta` | Cond. | `string` | BIN de la tarjeta (primeros 6/8 dígitos). | Mapeo directo desde respuesta TEF si existen campos extendidos. | `"424242"` |
+| `Fecha_Vencimiento_Tarjeta` | Cond. | `string` | Fecha de vencimiento (MMAA). | Mapeo directo desde respuesta TEF si existen campos extendidos. | `"0528"` |
+| `Codigo_Unico_Establecimiento` | Cond. | `string` | Identificador del comercio ante CredibanCo (23 chars). | Mapeo directo desde respuesta TEF si existen campos extendidos. | `"ABCD1234..."` |
+| `Direccion_Establecimiento` | Cond. | `string` | Dirección/ubicación configurada en el terminal. | Mapeo directo desde respuesta TEF si existen campos extendidos. | `"CRA 7 # 10-20"` |
+| `LRC` | Cond. | `string` | LRC (Longitudinal Redundancy Check) recibido al final de la sarta de respuesta. | Se extrae del último campo cuando viene en formato CSV completo (2 chars hex). Si no coincide con el cálculo interno, se fuerza `Status=false` con error de integridad. | `"7E"` |
+| `Estado_LRC` | Cond. | `bool` | Confirmación de integridad de la sarta de respuesta. | Se calcula comparando el LRC recibido (último campo) vs el LRC calculado localmente (XOR ASCII). Si es `false`, se fuerza `Status=false` y `MessageStatus` indica error de integridad. | `true` |
 
 Notas:
 - `Status` es `true` cuando el código del datáfono es `"00"`.
 - `MessageStatus` se traduce desde el enum `StatusTransaccion` (si existe) o cae en `"Error (XX)"`.
 - `Total` e `Iva` se normalizan en salida quitando ceros a la izquierda (y caracteres no numéricos).
+- `LRC` se extrae cuando la respuesta viene con LRC al final (sarta CSV completa).
+- `Estado_LRC` confirma si el LRC recibido coincide con el cálculo interno; si no coincide, la respuesta se considera no confiable.
 - Si el datáfono no responde (código `"03"` o vacío): espera 3s e intenta recuperar con `checkLastTransaction()`. Si no puede, retorna `Status=false` con mensaje:
   - `"Transacción sin respuesta y no fue posible recuperar el estado. Verifique el datáfono manualmente."`
 
