@@ -7,6 +7,11 @@ namespace GestionDatafono.Models
         public bool Status { get; set; }
 
         public String MessageStatus { get; set; }
+        public string Op { get; set; }
+        public string Trx { get; set; }
+        public string Cajero { get; set; }
+        public string Propina { get; set; }
+        public string IAC { get; set; }
         public string CodigoAutorizacion { get; set; }
         public string Total { get; set; }
         public string Iva { get; set; }

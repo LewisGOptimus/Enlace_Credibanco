@@ -13,12 +13,14 @@ namespace GestionDatafono
     {
         private const string Puerto = "4790";
         private const string BasePath = "/api/credibanco/";
+        private const string RutaHealth = "health";
         private const string RutaPago = "pagar";
         private const string RutaCierre = "cerrar";
 
         private const string JsonSoloPost = "{\"Status\": false, \"MessageStatus\": \"Error: Solo POST.\"}";
         private const string JsonRutaNoEncontrada = "{\"Status\": false, \"MessageStatus\": \"Ruta no encontrada.\"}";
         private const string JsonVacio = "{\"Status\": false, \"MessageStatus\": \"JSON vacío.\"}";
+        private const string JsonInicioOk = "{\"status\": true}";
         private const string JsonCierreOk = "{\"Status\": true, \"MessageStatus\": \"Cierre solicitado. Finalizando proceso.\"}";
 
         static void Main(string[] args)
@@ -41,6 +43,7 @@ namespace GestionDatafono
                     {
                         listener.Start();
                         Console.WriteLine($"[+] Servidor GestionDatafono Activo en puerto {Puerto}");
+                        Console.WriteLine($"[->] Ruta Health:       {BasePath}{RutaHealth}");
                         Console.WriteLine($"[->] Ruta de Pago:      {BasePath}{RutaPago}");
                         Console.WriteLine($"[->] Ruta de Cierre:    {BasePath}{RutaCierre}");
     
@@ -88,26 +91,56 @@ namespace GestionDatafono
                 return false;
             }
 
+            string rawPath = (request.Url?.AbsolutePath ?? "").ToLowerInvariant();
+
+            if (rawPath.Contains("/" + RutaHealth))
+            {
+                if (request.HttpMethod != "GET" && request.HttpMethod != "POST")
+                {
+                    EnviarRespuestaHttp(response, 405, JsonSoloPost);
+                    return false;
+                }
+
+                return HandleHealth(response);
+            }
+
+            if (rawPath.Contains("/" + RutaPago))
+            {
+                if (request.HttpMethod != "POST")
+                {
+                    EnviarRespuestaHttp(response, 405, JsonSoloPost);
+                    return false;
+                }
+
+                return HandlePago(servicio, request, response);
+            }
+
+            if (rawPath.Contains("/" + RutaCierre))
+            {
+                if (request.HttpMethod != "POST")
+                {
+                    EnviarRespuestaHttp(response, 405, JsonSoloPost);
+                    return false;
+                }
+
+                HandleCierre(listener, response);
+                return true;
+            }
+
             if (request.HttpMethod != "POST")
             {
                 EnviarRespuestaHttp(response, 405, JsonSoloPost);
                 return false;
             }
 
-            string rawPath = (request.Url?.AbsolutePath ?? "").ToLowerInvariant();
-
-            if (rawPath.Contains("/" + RutaPago))
-            {
-                return HandlePago(servicio, request, response);
-            }
-
-            if (rawPath.Contains("/" + RutaCierre))
-            {
-                HandleCierre(listener, response);
-                return true;
-            }
-
             EnviarRespuestaHttp(response, 404, JsonRutaNoEncontrada);
+            return false;
+        }
+
+        private static bool HandleHealth(HttpListenerResponse response)
+        {
+            EnviarRespuestaHttp(response, 200, JsonInicioOk);
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Confirmación health enviada.");
             return false;
         }
 
@@ -151,7 +184,7 @@ namespace GestionDatafono
         private static void ManejarCors(HttpListenerResponse response)
         {
             response.AddHeader("Access-Control-Allow-Origin", "*");
-            response.AddHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+            response.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
             response.AddHeader("Access-Control-Allow-Headers", "Content-Type");
             response.StatusCode = 204;
             response.Close();

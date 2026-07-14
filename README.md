@@ -6,7 +6,7 @@ Consola **.NET Framework 4.8** con `HttpListener` que traduce **JSON ↔ trama T
 
 - **Inicio rápido:** propósito, integración, requisitos, compilar, ejecutar y **API HTTP**.
 - **Mantenimiento:** estructura de carpetas y **Guía de modificación** (nuevos campos, puerto, rutas).
-- **Referencia profunda:** el apartado *Detalle método por método* de `CredibancoService` es largo a propósito; úsalo cuando toques la trama, el parseo CSV o la recuperación tras código `03`.
+- **Referencia profunda:** el apartado *Detalle método por método* de `CredibancoService` es largo a propósito; úsalo cuando toques la trama, el parseo CSV o el manejo del código `03`.
 
 ### Índice
 
@@ -38,9 +38,10 @@ En términos prácticos:
   - `http://localhost:4790/api/credibanco/`
   - `http://127.0.0.1:4790/api/credibanco/`
 - Se implementa un ruteo mínimo:
+  - `GET|POST /api/credibanco/health` → confirma que el `.exe` inició y el listener está respondiendo.
   - `POST /api/credibanco/pagar` → ejecuta la transacción en el datáfono.
   - `POST /api/credibanco/cerrar` → detiene el servicio.
-- La comunicación con el datáfono ocurre a través de `TEFII_NET.dll` (métodos usados en código: `getTEFAuthorization(...)` y `checkLastTransaction()`).
+- La comunicación con el datáfono ocurre a través de `TEFII_NET.dll` (método usado en el flujo de pago: `getTEFAuthorization(...)`).
 
 ## Documentación externa TEF
 
@@ -112,6 +113,18 @@ Al iniciar imprime en consola las rutas disponibles.
 Con el `.exe` en ejecución, desde **otra** ventana de PowerShell (ajusta la ruta si compilaste en otra carpeta):
 
 ```powershell
+Invoke-RestMethod -Uri "http://localhost:4790/api/credibanco/health" -Method Get
+```
+
+Si el proceso inició correctamente, responde:
+
+```json
+{"status": true}
+```
+
+> Nota: este endpoint confirma que el `.exe` ya está corriendo. Si el `.exe` no inició, no habrá servidor HTTP disponible para responder y el cliente recibirá error de conexión.
+
+```powershell
 $body = @'
 {
   "op": "01",
@@ -138,8 +151,52 @@ La respuesta depende del datáfono y de la DLL; si solo validas el pipeline sin 
   - Status: `204`
   - Headers:
     - `Access-Control-Allow-Origin: *`
-    - `Access-Control-Allow-Methods: POST, OPTIONS`
+    - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
     - `Access-Control-Allow-Headers: Content-Type`
+
+### `GET|POST /api/credibanco/health`
+
+- Status: `200`
+- Body: `{"status": true}`
+- No requiere body.
+- Sirve como confirmación liviana de que el `.exe` exportado inició correctamente y el `HttpListener` está aceptando peticiones.
+- Si el `.exe` no está corriendo, no existe servidor HTTP que pueda responder. En ese caso, el sistema consumidor debe capturar el error de conexión y usar `{"status": false}` como valor por defecto.
+
+Ejemplo de consumo desde JavaScript:
+
+```javascript
+async function checkGestionDatafonoHealth(timeoutMs = 1500) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch("http://localhost:4790/api/credibanco/health", {
+      method: "GET",
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return { status: false };
+    }
+
+    return await response.json();
+  } catch {
+    return { status: false };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+```
+
+Ejemplo de consumo desde PowerShell:
+
+```powershell
+try {
+  Invoke-RestMethod -Uri "http://localhost:4790/api/credibanco/health" -Method Get -TimeoutSec 2
+} catch {
+  @{ status = $false } | ConvertTo-Json -Compress
+}
+```
 
 ### `POST /api/credibanco/pagar`
 
@@ -262,8 +319,8 @@ Notas:
 - `Total` e `Iva` se normalizan en salida quitando ceros a la izquierda (y caracteres no numéricos).
 - `LRC` se extrae cuando la respuesta viene con LRC al final (sarta CSV completa).
 - `Estado_LRC` confirma si el LRC recibido coincide con el cálculo interno; si no coincide, la respuesta se considera no confiable.
-- Si el datáfono no responde (código `"03"` o vacío): espera 3s e intenta recuperar con `checkLastTransaction()`. Si no puede, retorna `Status=false` con mensaje:
-  - `"Transacción sin respuesta y no fue posible recuperar el estado. Verifique el datáfono manualmente."`
+- Si el datáfono no responde (código `"03"` o vacío): retorna `Status=false` sin ejecutar recuperación automática:
+  - `"Transacción sin respuesta final del datáfono. Verifique el datáfono manualmente."`
 
 ## Errores y por qué ocurren
 
@@ -278,7 +335,7 @@ Los siguientes casos devuelven status HTTP diferente de 200 porque el request no
 | `OPTIONS` (preflight) | 204 | *(sin body)* | Responder CORS para navegadores. |
 | Método diferente de `POST` | 405 | `{"Status": false, "MessageStatus": "Error: Solo POST."}` | La API solo soporta `POST`. |
 | Body vacío en `/pagar` | 400 | `{"Status": false, "MessageStatus": "JSON vacío."}` | Se requiere JSON para procesar la transacción. |
-| Ruta no encontrada | 404 | `{"Status": false, "MessageStatus": "Ruta no encontrada."}` | Solo existen `pagar` y `cerrar`. |
+| Ruta no encontrada | 404 | `{"Status": false, "MessageStatus": "Ruta no encontrada."}` | Solo existen `health`, `pagar` y `cerrar`. |
 
 ### 2) Errores “de negocio” (se responde 200, pero `Status=false`)
 
@@ -296,10 +353,9 @@ Los principales tipos:
 
 2. **Falla de comunicación / sin respuesta**
    - El servicio interpreta “sin respuesta” cuando el código recibido es `"03"` o viene vacío.
-   - En ese caso espera 3 segundos e intenta recuperar el estado con `checkLastTransaction()`.
-   - Si no puede recuperar un código válido, responde:
+   - En ese caso no ejecuta recuperación automática; responde:
      - `Status=false`
-     - `MessageStatus="Transacción sin respuesta y no fue posible recuperar el estado. Verifique el datáfono manualmente."`
+     - `MessageStatus="Transacción sin respuesta final del datáfono. Verifique el datáfono manualmente."`
 
 3. **Errores inesperados**
    - Cualquier excepción no esperada se serializa como:
@@ -355,7 +411,8 @@ Responsabilidad: levantar el listener HTTP, rutear y devolver respuestas.
 
 Métodos principales:
 - `Main(...)`: configura DI, inicia `HttpListener` y procesa requests en loop.
-- `ProcesarContexto(...)`: router principal (`OPTIONS`, `POST`, `pagar`, `cerrar`).
+- `ProcesarContexto(...)`: router principal (`OPTIONS`, `health`, `pagar`, `cerrar`).
+- `HandleHealth(...)`: responde `{"status": true}` para confirmar que el proceso está activo.
 - `HandlePago(...)`: lee body, valida no-vacío, llama `IDatafonoService.ProcesarTransaccion(...)` y responde 200.
 - `HandleCierre(...)`: responde 200 y detiene listener.
 - `ManejarCors(...)`: headers CORS y `204`.
@@ -365,9 +422,9 @@ Métodos principales:
 Parámetros configurables (constantes):
 - `Puerto`: actualmente `"4790"`.
 - `BasePath`: actualmente `"/api/credibanco/"`.
-- `RutaPago` / `RutaCierre`: segmentos `"pagar"` y `"cerrar"`.
+- `RutaHealth` / `RutaPago` / `RutaCierre`: segmentos `"health"`, `"pagar"` y `"cerrar"`.
 
-> Importante: el ruteo usa `rawPath.Contains("/" + RutaPago)` y `rawPath.Contains("/" + RutaCierre)`. Esto significa que cualquier path que contenga `"/pagar"` o `"/cerrar"` hará match.
+> Importante: el ruteo usa `rawPath.Contains("/" + Ruta...)`. Esto significa que cualquier path que contenga `"/health"`, `"/pagar"` o `"/cerrar"` hará match.
 
 ### `Services/CrediBancoService/IDatafonoService.cs`
 
@@ -413,8 +470,8 @@ Si el JSON es válido, se ejecuta el datáfono en `ExecuteTransaction(request)`,
 
 > Nota técnica: durante la llamada a la DLL se suprime `Console.Out`/`Console.Error` para que la librería no “ensucie” la salida de este proceso.
 
-3) **Recuperación (si no hay respuesta)**  
-Si el TEF devuelve `"03"` o un código vacío, `BuildFinalResponse(...)` espera 3 segundos e intenta recuperar el estado con `_tm.checkLastTransaction()`. Si logra recuperar algo parseable, devuelve esa respuesta; si no, devuelve un `PagoResponse` con `Status=false` y un mensaje fijo indicando que no fue posible recuperar el estado.
+3) **Sin respuesta final**  
+Si el TEF devuelve `"03"` o un código vacío, `BuildFinalResponse(...)` no ejecuta recuperación automática. Devuelve un `PagoResponse` con `Status=false` y un mensaje fijo para que el operador verifique el datáfono manualmente.
 
 4) **Parseo + mapeo a `PagoResponse`**  
 `ParseResponse(raw)` toma el string que devuelve el TEF, lo limpia (remueve `\x02` y `\x03`), lo separa por comas y mapea índices a propiedades del response. Aquí se traducen y normalizan campos como:
@@ -493,24 +550,22 @@ if (response is string result) return result;
 return CODIGO_SIN_RESPUESTA; // "03"
 ```
 
-##### `BuildFinalResponse(string rawResponse)` (normalización + recuperación)
+##### `BuildFinalResponse(string rawResponse)` (normalización de respuesta)
 
 - **Firma:** `private PagoResponse BuildFinalResponse(string rawResponse)`
-- **Responsabilidad:** parsea el `rawResponse` y, si no hay respuesta final, intenta recuperación con `checkLastTransaction()`.
+- **Responsabilidad:** parsea el `rawResponse` y, si no hay respuesta final, devuelve un error controlado sin invocar recuperación automática.
 - **Entrada:** `rawResponse` (string) proveniente de TEF.
 - **Salida:** `PagoResponse` listo para serializar.
-- **Regla clave:** si el código es `"03"` o vacío, espera 3 segundos y llama `TryRecoverLastTransaction()`.
-- **Dónde modificar:** si se cambia la estrategia de reintento/timeout o el mensaje de falla de recuperación.
+- **Regla clave:** si el código es `"03"` o vacío, responde `Status=false` con mensaje de verificación manual.
+- **Dónde modificar:** si se cambia la estrategia de manejo del código `03` o el mensaje de sin respuesta.
 
 Extracto relevante:
 ```csharp
 if (parsed.Codigo == CODIGO_SIN_RESPUESTA || string.IsNullOrEmpty(parsed.Codigo))
 {
-    System.Threading.Thread.Sleep(3000);
-    var recoveredRaw = TryRecoverLastTransaction();
-    ...
     parsed.Response.Status = false;
-    parsed.Response.MessageStatus = MENSAJE_RECUPERACION_FALLIDA;
+    parsed.Response.MessageStatus = MENSAJE_SIN_RESPUESTA;
+    return parsed.Response;
 }
 ```
 
@@ -592,12 +647,6 @@ return baseTrama + PagoRequest.CalcularLRC(baseTrama);
 - **Responsabilidad:** si el código existe en `StatusTransaccion`, usa `GetDescription()`; si no, retorna `"Error (XX)"` o `"Error de comunicación"` cuando viene vacío.
 - **Dónde modificar:** si se desea cambiar el texto por defecto o registrar más códigos.
 
-##### `TryRecoverLastTransaction()` (recuperación)
-
-- **Firma:** `private string TryRecoverLastTransaction()`
-- **Responsabilidad:** encapsula `_tm.checkLastTransaction()` y normaliza fallas devolviendo string vacío.
-- **Dónde modificar:** si se requiere logging o reintentos adicionales.
-
 ##### `Serialize(PagoResponse r)` (serialización)
 
 - **Firma:** `private string Serialize(PagoResponse r)`
@@ -673,7 +722,7 @@ Clase **`public`**: es el **DTO de salida** que `CredibancoService` rellena tras
 | Propiedad | Uso |
 |-----------|-----|
 | `Status` | `true` cuando el código de respuesta del TEF es el de **aprobación** (`"00"` en la lógica actual de `CredibancoService`); `false` en cualquier otro caso manejado como no exitoso. |
-| `MessageStatus` | Mensaje legible: enum `StatusTransaccion` + `GetDescription`, texto fijo de recuperación, validación o `Error (código)`. |
+| `MessageStatus` | Mensaje legible: enum `StatusTransaccion` + `GetDescription`, texto fijo de sin respuesta, validación o `Error (código)`. |
 | `CodigoAutorizacion`, `Total`, `Iva`, `CajaId`, `ConsecutivoRecibo`, `CodigoRrn`, `TerminalId`, `Fecha`, `Hora` | Campos mapeados desde la respuesta en formato separado por comas (posiciones concretas en `ParseResponse`). |
 | `Franquicia`, `TipoCuenta` | Texto ya traducido desde códigos cortos del TEF (no siempre son el “raw” del proveedor). |
 | `Cuotas`, `NumeroTarjeta` | Información adicional expuesta al consumidor HTTP. |
@@ -751,8 +800,8 @@ Esta sección describe **qué ocurre de punta a punta** cuando un sistema llama 
 5. **Construcción de la trama y llamada al TEF**  
    Con un `PagoRequest` válido, `CredibancoService` arma el string que espera la DLL (CSV + **LRC**), suprime temporalmente la salida de consola del proveedor y ejecuta `getTEFAuthorization`. El resultado es un **string crudo** devuelto por el TEF (o un código especial como `"03"` si no hay respuesta clara).
 
-6. **Respuesta final y recuperación opcional**  
-   Se interpreta el string: si indica “sin respuesta” (`"03"` o vacío), el servicio **espera 3 segundos** e intenta `checkLastTransaction()` para recuperar el estado. Luego se parsean los campos separados por comas y se rellena un `PagoResponse` (códigos, montos formateados, franquicia traducida, etc.).
+6. **Respuesta final**  
+   Se interpreta el string: si indica “sin respuesta” (`"03"` o vacío), el servicio devuelve `Status=false` sin ejecutar recuperación automática. Si trae una respuesta parseable, se rellenan los campos de `PagoResponse` (códigos, montos formateados, franquicia traducida, etc.).
 
 7. **Serialización y respuesta HTTP**  
    `PagoResponse` se serializa con `JavaScriptSerializer` a texto JSON. `Program` escribe ese texto en el stream de respuesta. El cliente recibe **HTTP 200** con el JSON (éxito o fallo de negocio según `Status`).
@@ -778,7 +827,8 @@ Cliente HTTP          Program.cs              CredibancoService
     |                      |     + LRC -> TEF DLL     |
     |                      |                          |
     |                      |     ParseResponse        |
-    |                      |     (+ recuperacion)     |
+    |                      |     (sin respuesta ->    |
+    |                      |      verificación manual)|
     |                      |<----- JSON string -------|
     |<---- HTTP 200 -------|                          |
     |     + JSON body      |                          |
@@ -787,10 +837,11 @@ Cliente HTTP          Program.cs              CredibancoService
 ## Puntos a tener en cuenta
 
 - El puerto es fijo (`4790`): si está ocupado, el proceso no iniciará.
+- `GET|POST /api/credibanco/health` solo confirma un proceso ya activo; no puede levantar el `.exe` si este aún no está ejecutándose.
 - `TEFII_NET.dll` debe existir en la ruta indicada para compilar/ejecutar.
 - Validación estricta: si llega un campo extra en el JSON, se rechaza como error de validación.
 - `caja` y `cajero` deben ser ASCII sin tildes/ñ: esto es intencional para compatibilidad con datáfono.
 - El proceso se detiene únicamente por:
   - `POST /api/credibanco/cerrar`
   - excepción no manejada/crítica
-- En escenarios de “sin respuesta” (`"03"`), se intenta recuperación con `checkLastTransaction()` tras 3 segundos.
+- En escenarios de “sin respuesta” (`"03"`), no se intenta recuperación automática; el operador debe verificar el datáfono manualmente.

@@ -11,7 +11,7 @@ namespace GestionDatafono.Services.CrediBancoService
     {
         private const string CODIGO_APROBADO = "00";
         private const string CODIGO_SIN_RESPUESTA = "03";
-        private const string MENSAJE_RECUPERACION_FALLIDA = "Transacción sin respuesta y no fue posible recuperar el estado. Verifique el datáfono manualmente.";
+        private const string MENSAJE_SIN_RESPUESTA = "Transacción sin respuesta final del datáfono. Verifique el datáfono manualmente.";
 
         private readonly TEFTransactionManager _tm;
         private readonly JavaScriptSerializer _serializer;
@@ -28,7 +28,7 @@ namespace GestionDatafono.Services.CrediBancoService
             {
                 var request = ExceptionsValidate.DeserializeAndValidateRequest(_serializer, jsonInput);
                 var rawResponse = ExecuteTransaction(request);
-                var finalResponse = BuildFinalResponse(rawResponse);
+                var finalResponse = BuildFinalResponse(rawResponse, request);
 
                 return Serialize(finalResponse);
             }
@@ -81,27 +81,19 @@ namespace GestionDatafono.Services.CrediBancoService
             }
         }
 
-        private PagoResponse BuildFinalResponse(string rawResponse)
+        private PagoResponse BuildFinalResponse(string rawResponse, PagoRequest request)
         {
             var parsed = ParseResponse(rawResponse);
+            parsed.Response.Op = request.op;
+            parsed.Response.Trx = request.trx;
+            parsed.Response.Cajero = request.cajero;
+            parsed.Response.Propina = request.propina;
+            parsed.Response.IAC = request.iac;
 
             if (parsed.Codigo == CODIGO_SIN_RESPUESTA || string.IsNullOrEmpty(parsed.Codigo))
             {
-                System.Threading.Thread.Sleep(3000);
-
-                var recoveredRaw = TryRecoverLastTransaction();
-
-                if (!string.IsNullOrEmpty(recoveredRaw))
-                {
-                    var recoveredParsed = ParseResponse(recoveredRaw);
-                    if (!string.IsNullOrEmpty(recoveredParsed.Codigo))
-                    {
-                        return recoveredParsed.Response;
-                    }
-                }
-
                 parsed.Response.Status = false;
-                parsed.Response.MessageStatus = MENSAJE_RECUPERACION_FALLIDA;
+                parsed.Response.MessageStatus = MENSAJE_SIN_RESPUESTA;
                 return parsed.Response;
             }
 
@@ -305,19 +297,6 @@ namespace GestionDatafono.Services.CrediBancoService
             if (int.TryParse(codigo, out var num) && Enum.IsDefined(typeof(StatusTransaccion), num))
                 return ((StatusTransaccion)num).GetDescription();
             return string.IsNullOrEmpty(codigo) ? "Error de comunicación" : $"Error ({codigo})";
-        }
-
-        private string TryRecoverLastTransaction()
-        {
-            try
-            {
-                var result = _tm.checkLastTransaction();
-                return result is string s ? s : string.Empty;
-            }
-            catch
-            {
-                return string.Empty;
-            }
         }
 
         private string Serialize(PagoResponse r) => _serializer.Serialize(r);
