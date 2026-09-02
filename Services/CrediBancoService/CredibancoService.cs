@@ -12,6 +12,8 @@ namespace GestionDatafono.Services.CrediBancoService
         private const string CODIGO_APROBADO = "00";
         private const string CODIGO_SIN_RESPUESTA = "03";
         private const string MENSAJE_SIN_RESPUESTA = "Transacción sin respuesta final del datáfono. Verifique el datáfono manualmente.";
+        private const string OP_COMPRA = "01";
+        private const string OP_ANULACION = "02";
 
         private readonly TEFTransactionManager _tm;
         private readonly JavaScriptSerializer _serializer;
@@ -26,7 +28,23 @@ namespace GestionDatafono.Services.CrediBancoService
         {
             try
             {
-                var request = ExceptionsValidate.DeserializeAndValidateRequest(_serializer, jsonInput);
+                var request = ExceptionsValidate.DeserializeAndValidateRequest(_serializer, jsonInput, OP_COMPRA);
+                var rawResponse = ExecuteTransaction(request);
+                var finalResponse = BuildFinalResponse(rawResponse, request);
+
+                return Serialize(finalResponse);
+            }
+            catch (Exception ex)
+            {
+                return SerializeError(ex);
+            }
+        }
+
+        public string ProcesarAnulacion(string jsonInput)
+        {
+            try
+            {
+                var request = ExceptionsValidate.DeserializeAndValidateRequest(_serializer, jsonInput, OP_ANULACION);
                 var rawResponse = ExecuteTransaction(request);
                 var finalResponse = BuildFinalResponse(rawResponse, request);
 
@@ -87,6 +105,12 @@ namespace GestionDatafono.Services.CrediBancoService
             parsed.Response.Op = request.op;
             parsed.Response.Trx = request.trx;
             parsed.Response.Cajero = request.cajero;
+            if (request.op == OP_ANULACION)
+            {
+                parsed.Response.ConsecutivoRecibo = string.IsNullOrWhiteSpace(parsed.Response.ConsecutivoRecibo)
+                    ? FormatReceipt(request.recibo)
+                    : parsed.Response.ConsecutivoRecibo;
+            }
             parsed.Response.Propina = request.propina;
             parsed.Response.IAC = request.iac;
 
@@ -238,7 +262,26 @@ namespace GestionDatafono.Services.CrediBancoService
 
         private object BuildRequestPayload(PagoRequest request)
         {
-            string[] campos = {
+            string[] campos;
+
+            if (request.op == OP_ANULACION)
+            {
+                campos = new[]
+                {
+                    request.op,
+                    CleanAlpha(request.caja, 10, "caja"),
+                    FormatReceipt(request.recibo),
+                    CleanAlpha(request.trx, 10, "trx"),
+                    CleanAlpha(request.cajero, 12, "cajero"),
+                    FormatAmount(request.filler)
+                };
+
+                var baseTramaAnulacion = string.Join(",", campos) + ",";
+                return baseTramaAnulacion + PagoRequest.CalcularLRC(baseTramaAnulacion);
+            }
+
+            campos = new[]
+            {
                 request.op,
                 CleanNumber(request.total),
                 CleanNumber(request.iva),
@@ -259,6 +302,39 @@ namespace GestionDatafono.Services.CrediBancoService
             if (string.IsNullOrWhiteSpace(value)) return "0";
             var clean = System.Text.RegularExpressions.Regex.Replace(value, @"[^\d]", "");
             return string.IsNullOrEmpty(clean) ? "0" : clean;
+        }
+
+        private string FormatAmount(string value)
+        {
+            var clean = CleanNumber(value);
+            if (clean.Length > 12)
+            {
+                throw new ArgumentException("El campo numérico excede 12 dígitos.");
+            }
+
+            return clean.PadLeft(12, '0');
+        }
+
+        private string FormatReceipt(string value)
+        {
+            var clean = CleanNumber(value);
+            if (clean.Length > 6)
+            {
+                throw new ArgumentException("El campo `recibo` excede 6 dígitos.");
+            }
+
+            return clean.PadLeft(6, '0');
+        }
+
+        private string CleanAlpha(string value, int maxLength, string fieldName)
+        {
+            var clean = (value ?? "").Trim();
+            if (clean.Length > maxLength)
+            {
+                throw new ArgumentException($"El campo `{fieldName}` excede {maxLength} caracteres.");
+            }
+
+            return clean;
         }
 
         private string[] SplitFields(string raw)

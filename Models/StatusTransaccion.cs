@@ -8,7 +8,7 @@ namespace GestionDatafono.Models
         [Description("Transaccion Aprobada")]
         Aprobada = 00,
 
-        [Description("Rechazada por el banco")]
+        [Description("La transacción no pudo ser completada")]
         NegadaOnline = 02,
 
         [Description("Sin respuesta final del datáfono")]

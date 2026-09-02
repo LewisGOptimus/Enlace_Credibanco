@@ -40,8 +40,9 @@ En términos prácticos:
 - Se implementa un ruteo mínimo:
   - `GET|POST /api/credibanco/health` → confirma que el `.exe` inició y el listener está respondiendo.
   - `POST /api/credibanco/pagar` → ejecuta la transacción en el datáfono.
+  - `POST /api/credibanco/anular` → ejecuta la anulación de una transacción aprobada.
   - `POST /api/credibanco/cerrar` → detiene el servicio.
-- La comunicación con el datáfono ocurre a través de `TEFII_NET.dll` (método usado en el flujo de pago: `getTEFAuthorization(...)`).
+- La comunicación con el datáfono ocurre a través de `TEFII_NET.dll` (método usado en pago/anulación: `getTEFAuthorization(...)`).
 
 ## Documentación externa TEF
 
@@ -230,7 +231,7 @@ Ejemplo de cuerpo válido (mismos valores que en la **Prueba rápida**):
 ```
 
 Campos permitidos (si llega un campo adicional, se rechaza):
-- `op`, `total`, `iva`, `caja`, `trx`, `propina`, `iac`, `cajero`, `filler`
+- `op`, `total`, `iva`, `caja`, `recibo`, `trx`, `propina`, `iac`, `cajero`, `filler`
 
 Campos requeridos (no pueden faltar ni venir vacíos):
 - `op`, `total`, `caja`, `trx`, `cajero`
@@ -254,6 +255,40 @@ Reglas principales:
 - `iva`, `iac`, `propina` si vienen vacíos se normalizan a `"0"` y deben ser numéricos (solo dígitos).
 - `iva` y `iac` no pueden ser mayores que `total` (si ambos parsean correctamente).
 - `caja` y `cajero` deben ser ASCII imprimible (sin tildes/ñ/Unicode).
+
+La sarta técnica de compra conserva el formato usado por `INPUT_FIELDS_01` en `functionsFields.ini`:
+
+```text
+01,100000,0,CAJA01,T01,0,0,USER01,0,,,[LRC]
+```
+
+### `POST /api/credibanco/anular`
+
+Ejemplo de cuerpo válido:
+
+```json
+{
+  "op": "02",
+  "caja": "CAJA01",
+  "recibo": "000081",
+  "trx": "T01",
+  "cajero": "USER01",
+  "filler": "0"
+}
+```
+
+Reglas principales:
+- `op` debe ser `"02"`.
+- `recibo` es obligatorio, numérico y máximo de 6 dígitos; se rellena con ceros a la izquierda.
+- `total`, `iva`, `propina` e `iac` no deben enviarse en una anulación.
+- `caja`, `trx` y `cajero` conservan sus límites TEF: 10, 10 y 12 caracteres.
+- El LRC se calcula por XOR ASCII sobre toda la sarta base, incluyendo comas, y se anexa como byte hexadecimal de 2 caracteres.
+
+Sarta técnica de ejemplo:
+
+```text
+02,CAJA01,000081,T01,USER01,000000000000,46
+```
 
 #### Response (JSON)
 

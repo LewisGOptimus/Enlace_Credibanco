@@ -15,6 +15,7 @@ namespace GestionDatafono
         private const string BasePath = "/api/credibanco/";
         private const string RutaHealth = "health";
         private const string RutaPago = "pagar";
+        private const string RutaAnulacion = "anular";
         private const string RutaCierre = "cerrar";
 
         private const string JsonSoloPost = "{\"Status\": false, \"MessageStatus\": \"Error: Solo POST.\"}";
@@ -45,6 +46,7 @@ namespace GestionDatafono
                         Console.WriteLine($"[+] Servidor GestionDatafono Activo en puerto {Puerto}");
                         Console.WriteLine($"[->] Ruta Health:       {BasePath}{RutaHealth}");
                         Console.WriteLine($"[->] Ruta de Pago:      {BasePath}{RutaPago}");
+                        Console.WriteLine($"[->] Ruta de Anulación: {BasePath}{RutaAnulacion}");
                         Console.WriteLine($"[->] Ruta de Cierre:    {BasePath}{RutaCierre}");
     
                         bool cerrarSolicitado = false;
@@ -115,6 +117,17 @@ namespace GestionDatafono
                 return HandlePago(servicio, request, response);
             }
 
+            if (rawPath.Contains("/" + RutaAnulacion))
+            {
+                if (request.HttpMethod != "POST")
+                {
+                    EnviarRespuestaHttp(response, 405, JsonSoloPost);
+                    return false;
+                }
+
+                return HandleAnulacion(servicio, request, response);
+            }
+
             if (rawPath.Contains("/" + RutaCierre))
             {
                 if (request.HttpMethod != "POST")
@@ -151,6 +164,18 @@ namespace GestionDatafono
 
             Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Procesando Cobro...");
             string resultadoJson = servicio.ProcesarTransaccion(contenidoJson);
+            EnviarRespuestaHttp(response, 200, resultadoJson);
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Respuesta enviada.\n");
+            return false;
+        }
+
+        private static bool HandleAnulacion(IDatafonoService servicio, HttpListenerRequest request, HttpListenerResponse response)
+        {
+            string contenidoJson = LeerCuerpo(request);
+            if (!ValidarCuerpo(contenidoJson, response)) return false;
+
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Procesando Anulación...");
+            string resultadoJson = servicio.ProcesarAnulacion(contenidoJson);
             EnviarRespuestaHttp(response, 200, resultadoJson);
             Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Respuesta enviada.\n");
             return false;

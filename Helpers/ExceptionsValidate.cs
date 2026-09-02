@@ -10,10 +10,10 @@ namespace GestionDatafono.Helpers
     {
         private static readonly HashSet<string> AllowedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "op","total","iva","caja","trx","propina","iac","cajero","filler"
+            "op","total","iva","caja","recibo","trx","propina","iac","cajero","filler"
         };
 
-        public static PagoRequest DeserializeAndValidateRequest(JavaScriptSerializer serializer, string json)
+        public static PagoRequest DeserializeAndValidateRequest(JavaScriptSerializer serializer, string json, string expectedOp = null)
         {
             if (serializer == null) throw new ArgumentException("Serializer no inicializado.");
             if (string.IsNullOrWhiteSpace(json)) throw new ArgumentException("JSON inválido o vacío.");
@@ -23,11 +23,11 @@ namespace GestionDatafono.Helpers
             var request = serializer.Deserialize<PagoRequest>(json);
             if (request == null) throw new ArgumentException("JSON inválido o vacío.");
 
-            ValidateRequest(request);
+            ValidateRequest(request, expectedOp);
             return request;
         }
 
-        public static void ValidateRequest(PagoRequest request)
+        public static void ValidateRequest(PagoRequest request, string expectedOp = null)
         {
             if (request == null) throw new ArgumentException("JSON inválido o vacío.");
 
@@ -38,6 +38,7 @@ namespace GestionDatafono.Helpers
             request.total = request.total?.Trim();
             request.iva = request.iva?.Trim();
             request.caja = request.caja?.Trim();
+            request.recibo = request.recibo?.Trim();
             request.trx = request.trx?.Trim();
             request.propina = request.propina?.Trim();
             request.iac = request.iac?.Trim();
@@ -47,36 +48,82 @@ namespace GestionDatafono.Helpers
             // Campos requeridos (no pueden faltar ni venir vacíos)
             // Nota: interpretamos "opt" del requerimiento como `op` (propiedad real del modelo).
             RequireNonEmpty(request.op, "op", fieldErrors);
-            RequireNonEmpty(request.total, "total", fieldErrors);
             RequireNonEmpty(request.caja, "caja", fieldErrors);
             RequireNonEmpty(request.trx, "trx", fieldErrors);
             RequireNonEmpty(request.cajero, "cajero", fieldErrors);
 
+            if (!string.IsNullOrWhiteSpace(expectedOp) &&
+                !string.Equals(request.op, expectedOp, StringComparison.OrdinalIgnoreCase))
+            {
+                fieldErrors.Add(FieldError("op", $"Debe ser `{expectedOp}` para este endpoint."));
+            }
+
+            var isAnulacion = string.Equals(request.op, "02", StringComparison.OrdinalIgnoreCase);
+            if (isAnulacion)
+            {
+                RequireNonEmpty(request.recibo, "recibo", fieldErrors);
+                RejectIfProvided(request.total, "total", fieldErrors);
+                RejectIfProvided(request.iva, "iva", fieldErrors);
+                RejectIfProvided(request.propina, "propina", fieldErrors);
+                RejectIfProvided(request.iac, "iac", fieldErrors);
+            }
+            else
+            {
+                RequireNonEmpty(request.total, "total", fieldErrors);
+            }
+
             // Sanitización: el datáfono/TEF suele requerir ASCII (evitar tildes/ñ y símbolos raros)
             if (!string.IsNullOrWhiteSpace(request.caja) && !IsAsciiPrintable(request.caja))
                 fieldErrors.Add(FieldError("caja", "Solo se permiten caracteres ASCII (sin tildes/ñ)."));
+            if (!string.IsNullOrWhiteSpace(request.trx) && !IsAsciiPrintable(request.trx))
+                fieldErrors.Add(FieldError("trx", "Solo se permiten caracteres ASCII (sin tildes/ñ)."));
             if (!string.IsNullOrWhiteSpace(request.cajero) && !IsAsciiPrintable(request.cajero))
                 fieldErrors.Add(FieldError("cajero", "Solo se permiten caracteres ASCII (sin tildes/ñ)."));
 
             // Normalización: permitir omisión de opcionales como 0
+            request.filler = string.IsNullOrWhiteSpace(request.filler) ? "0" : request.filler;
             request.iva = string.IsNullOrWhiteSpace(request.iva) ? "0" : request.iva;
             request.iac = string.IsNullOrWhiteSpace(request.iac) ? "0" : request.iac;
             request.propina = string.IsNullOrWhiteSpace(request.propina) ? "0" : request.propina;
 
-            // Reglas numéricas (propina/iva/iac pueden ser 0)
-            if (!TryParseNonNegativeInt(request.total, out var total)) fieldErrors.Add(FieldError("total", "Debe ser numérico (solo dígitos)."));
-            else if (total <= 0) fieldErrors.Add(FieldError("total", "Debe ser mayor a 0."));
+            if (!TryParseNonNegativeInt(request.filler, out var filler)) fieldErrors.Add(FieldError("filler", "Debe ser numérico (solo dígitos)."));
+            else if (request.filler.Length > 12) fieldErrors.Add(FieldError("filler", "No puede exceder 12 dígitos."));
 
-            if (!TryParseNonNegativeInt(request.iva, out var iva)) fieldErrors.Add(FieldError("iva", "Debe ser numérico (solo dígitos)."));
-            if (!TryParseNonNegativeInt(request.iac, out var iac)) fieldErrors.Add(FieldError("iac", "Debe ser numérico (solo dígitos)."));
-            if (!TryParseNonNegativeInt(request.propina, out var propina)) fieldErrors.Add(FieldError("propina", "Debe ser numérico (solo dígitos)."));
-
-            // Reglas de relación (solo si total/iva/iac fueron parseables)
-            if (fieldErrors.Count == 0)
+            if (isAnulacion)
             {
-                if (iva > total) fieldErrors.Add(FieldError("iva", "No puede ser mayor al Total."));
-                if (iac > total) fieldErrors.Add(FieldError("iac", "No puede ser mayor al Total."));
+                if (!TryParseNonNegativeInt(request.recibo, out var recibo)) fieldErrors.Add(FieldError("recibo", "Debe ser numérico (solo dígitos)."));
+                else if (request.recibo.Length > 6) fieldErrors.Add(FieldError("recibo", "No puede exceder 6 dígitos."));
             }
+            else
+            {
+                // Reglas numéricas (propina/iva/iac pueden ser 0)
+                if (!TryParseNonNegativeInt(request.total, out var total)) fieldErrors.Add(FieldError("total", "Debe ser numérico (solo dígitos)."));
+                else if (total <= 0) fieldErrors.Add(FieldError("total", "Debe ser mayor a 0."));
+                else if (request.total.Length > 12) fieldErrors.Add(FieldError("total", "No puede exceder 12 dígitos."));
+
+                if (!TryParseNonNegativeInt(request.iva, out var iva)) fieldErrors.Add(FieldError("iva", "Debe ser numérico (solo dígitos)."));
+                else if (request.iva.Length > 12) fieldErrors.Add(FieldError("iva", "No puede exceder 12 dígitos."));
+
+                if (!TryParseNonNegativeInt(request.iac, out var iac)) fieldErrors.Add(FieldError("iac", "Debe ser numérico (solo dígitos)."));
+                else if (request.iac.Length > 12) fieldErrors.Add(FieldError("iac", "No puede exceder 12 dígitos."));
+
+                if (!TryParseNonNegativeInt(request.propina, out var propina)) fieldErrors.Add(FieldError("propina", "Debe ser numérico (solo dígitos)."));
+                else if (request.propina.Length > 12) fieldErrors.Add(FieldError("propina", "No puede exceder 12 dígitos."));
+
+                // Reglas de relación (solo si total/iva/iac fueron parseables)
+                if (fieldErrors.Count == 0)
+                {
+                    if (iva > total) fieldErrors.Add(FieldError("iva", "No puede ser mayor al Total."));
+                    if (iac > total) fieldErrors.Add(FieldError("iac", "No puede ser mayor al Total."));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.caja) && request.caja.Length > 10)
+                fieldErrors.Add(FieldError("caja", "No puede exceder 10 caracteres."));
+            if (!string.IsNullOrWhiteSpace(request.trx) && request.trx.Length > 10)
+                fieldErrors.Add(FieldError("trx", "No puede exceder 10 caracteres."));
+            if (!string.IsNullOrWhiteSpace(request.cajero) && request.cajero.Length > 12)
+                fieldErrors.Add(FieldError("cajero", "No puede exceder 12 caracteres."));
 
             if (fieldErrors.Count > 0)
             {
@@ -114,6 +161,11 @@ namespace GestionDatafono.Helpers
             if (string.IsNullOrWhiteSpace(value)) errors.Add(FieldError(fieldName, "Es obligatorio y no puede venir vacío."));
         }
 
+        private static void RejectIfProvided(string value, string fieldName, List<string> errors)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) errors.Add(FieldError(fieldName, "No debe enviarse para una anulación."));
+        }
+
         private static string FieldLabel(string fieldName)
         {
             switch (fieldName?.Trim().ToLowerInvariant())
@@ -122,6 +174,7 @@ namespace GestionDatafono.Helpers
                 case "total": return "`total` (total)";
                 case "iva": return "`iva` (IVA)";
                 case "caja": return "`caja` (caja)";
+                case "recibo": return "`recibo` (consecutivo/recibo)";
                 case "trx": return "`trx` (consecutivo de factura)";
                 case "propina": return "`propina` (propina)";
                 case "iac": return "`iac` (impuesto al consumo)";

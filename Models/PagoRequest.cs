@@ -10,6 +10,7 @@ namespace GestionDatafono.Models
         public string total { get; set; }
         public string iva { get; set; }
         public string caja { get; set; }
+        public string recibo { get; set; }
         public string trx { get; set; }
         public string propina { get; set; }
         public string iac { get; set; }
